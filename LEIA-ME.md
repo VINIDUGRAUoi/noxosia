@@ -27,7 +27,7 @@ Não precisa de cartão de crédito. A cota grátis tem um limite de mensagens p
 
 ## Passo 1B: Imagens realistas grátis com a Cloudflare (recomendado)
 
-Sem este passo, as imagens e os vídeos ainda funcionam pelo **Pollinations** (grátis, sem cadastro), mas ficam mais lentos: cerca de 1 imagem a cada 15 segundos, e às vezes com marca d'água. Com a Cloudflare, cada imagem fica pronta em poucos segundos, com cerca de **170 imagens grátis por dia**.
+Sem este passo, as imagens e os vídeos ainda funcionam pelo **Pollinations** (grátis, sem cadastro), mas ficam mais lentos: cerca de 1 imagem a cada 45 segundos, com marca d'água e menos fidelidade ao pedido. Com a Cloudflare, cada imagem fica pronta em poucos segundos, com cerca de **95 imagens grátis por dia** (FLUX.2), sem marca d'água.
 
 1. Entre em **dash.cloudflare.com** e crie uma conta grátis (não precisa de cartão).
 2. **Pegue o Account ID:** no menu, clique em **Workers AI** (ou em **AI**, depois **Workers AI**). Clique em **Use REST API** e copie o **Account ID** que aparece. Ele também fica na página inicial da conta, no lado direito.
