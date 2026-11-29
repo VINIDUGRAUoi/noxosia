@@ -126,14 +126,17 @@ async function gemini(key, msgs, _maxTokens) {
         send(END + "ERROR " + (st === 429 ? "rate" : st === 400 || st === 401 || st === 403 ? "no_key" : "upstream"));
         return;
       }
-      let full = "", r = first.r, model = first.model, rounds = 0;
+      let full = "", r = first.r, model = first.model, rounds = 0, emptyTries = 0; const tried = new Set([first.model]);
       for (;;) {
         let head = rounds > 0 ? "" : null; // na continuação, remove um ``` repetido no começo
+        let finish = "", blocked = "", before = full.length;
         const res = await readSSE(r, (data, out) => {
           const c = data.candidates && data.candidates[0];
+          if (data.promptFeedback && data.promptFeedback.blockReason) blocked = data.promptFeedback.blockReason;
           if (c && c.content && Array.isArray(c.content.parts)) {
-            for (const part of c.content.parts) if (part.text && !part.thought) out.text(part.text);
+            for (const part of c.content.parts) if (typeof part.text === "string" && part.text && part.thought !== true) out.text(part.text);
           }
+          if (c && c.finishReason) finish = c.finishReason;
           if (c && c.finishReason === "MAX_TOKENS") out.truncated();
           if (data.error) out.fail(data.error.status === "RESOURCE_EXHAUSTED" ? "rate" : "error");
         }, (t) => {
@@ -146,6 +149,18 @@ async function gemini(key, msgs, _maxTokens) {
         });
         if (head) { const t = head.replaceAll(END, ""); full += t; send(t); }
         if (res.failed) { send(END + "ERROR " + res.failed); break; }
+        // Resposta sem nenhum texto: tenta de novo com outro modelo (até 2 vezes) antes de desistir
+        if (full.length === before && !full.trim()) {
+          const why = blocked || finish || "sem_motivo";
+          console.error("Gemini", model, "resposta vazia:", why);
+          const safety = /SAFETY|PROHIBITED|BLOCKLIST|SPII|RECITATION/.test(why);
+          if (!safety && emptyTries++ < 2) {
+            const next = await call(contents, models.filter((m) => !tried.has(m)));
+            if (next.r) { r = next.r; model = next.model; tried.add(model); continue; }
+          }
+          send(END + "ERROR " + (safety ? "blocked" : "empty") + ":" + why);
+          break;
+        }
         if (!res.truncated) break;
         if (++rounds > 4) { send(END + "TRUNCATED"); break; }
         const next = await call([...contents, { role: "model", parts: [{ text: full }] }, { role: "user", parts: [{ text: CONTINUE }] }], [model, ...models.filter((m) => m !== model)]);
