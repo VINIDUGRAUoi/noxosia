@@ -397,11 +397,14 @@ const extOf = (n) => { const m = String(n).toLowerCase().match(/\.([a-z0-9]+)$/)
 const KIND = {pdf:"pdf", docx:"doc", doc:"doc", xlsx:"sheet", csv:"sheet", pptx:"slide", png:"img", jpg:"img", jpeg:"img", webp:"img", svg:"img", zip:"zip"};
 const FILE_DESC = {pdf:"Documento PDF", docx:"Documento Word", xlsx:"Planilha Excel", pptx:"Apresentação PowerPoint", zip:"Pasta compactada", csv:"Planilha CSV", json:"Dados JSON", md:"Texto Markdown", txt:"Texto", html:"Página web", svg:"Imagem vetorial", png:"Imagem PNG", jpg:"Imagem JPG", jpeg:"Imagem JPG", webp:"Imagem WebP"};
 const DIRECT = new Set(["txt","json","md","csv","html","svg","pdf","docx","pptx","xlsx","zip","png","jpg","jpeg","webp"]);
-function fileCard(name, code, closed){
+function fileCard(name, code, closed, streaming){
   name = (name || "arquivo.txt").replace(/[\\/:*?"<>|]+/g, "-").replace(/^[`'"]+|[`'"]+$/g, "").trim() || "arquivo.txt";
   if (!extOf(name)) name += ".txt";
   const ext = extOf(name), kind = KIND[ext] || "";
   const badge = `<div class="fc-badge" data-k="${kind}">${esc(ext.slice(0,4).toUpperCase())}</div>`;
+  if (!closed && !streaming){
+    return `<div class="filecard"><div class="fc-main">${badge}<div class="fc-info"><div class="fc-name">${esc(name)}</div><div class="fc-meta" style="color:var(--danger)">O arquivo ficou incompleto. Peça para gerar de novo.</div></div></div></div>`;
+  }
   if (!closed){
     return `<div class="filecard fc-gen"><div class="fc-main">${badge}<div class="fc-info"><div class="fc-name">${esc(name)}</div><div class="fc-meta">Criando arquivo… ${(code.length/1024).toFixed(1)} KB</div></div></div></div>`;
   }
@@ -416,7 +419,7 @@ function fileCard(name, code, closed){
 }
 function codeBlock(info, code, closed, streaming){
   const first = (info.split(/\s+/)[0] || "").toLowerCase();
-  if (first === "file" || first === "arquivo") return fileCard(info.slice(first.length).trim(), code, closed);
+  if (first === "file" || first === "arquivo") return fileCard(info.slice(first.length).trim(), code, closed, streaming);
   const lang = first;
   const looksSvg = lang === "svg" || ((lang === "xml" || lang === "") && /^\s*<svg[\s>]/.test(code));
   if (looksSvg){
@@ -424,6 +427,7 @@ function codeBlock(info, code, closed, streaming){
     if (!closed || !/<\/svg>\s*$/.test(code.trim())){
       const kb = (code.length / 1024).toFixed(1);
       const what = /@keyframes|<animate/i.test(code) ? "vídeo" : "imagem";
+      if (!streaming) return `<div class="media"><div class="gen"><div style="color:var(--danger);text-align:center;padding:0 16px">A ${what} ficou incompleta. Peça para gerar de novo.</div></div></div>`;
       return `<div class="media"><div class="gen"><div>Criando ${what}… ${kb} KB</div><div class="bar"><i></i></div></div></div>`;
     }
     const id = ++blockSeq; blocks.set(id, {lang:"svg", code, anim});

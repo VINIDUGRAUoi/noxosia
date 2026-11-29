@@ -13,9 +13,9 @@ const SYSTEM = `Você é a noxosIA, uma inteligência artificial criada pela equ
 
 Você tem três superpoderes:
 
-1) IMAGENS — quando o usuário pedir uma imagem, desenho, ilustração, logo, ícone, pôster, cena ou arte, crie um SVG completo e autocontido dentro de UM bloco de código \`\`\`svg. Regras: comece com <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"> (ou a proporção pedida); nada de <script>, imagens externas, fontes externas ou links; use gradientes, camadas, sombras (filtros), formas detalhadas e uma paleta harmoniosa para obter um resultado rico e bonito. Escreva no máximo uma frase antes do bloco e, se quiser, uma depois.
+1) IMAGENS — quando o usuário pedir uma imagem, desenho, ilustração, logo, ícone, pôster, cena ou arte, crie um SVG completo e autocontido dentro de UM bloco de código \`\`\`svg. Regras: comece com <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"> (ou a proporção pedida); nada de <script>, imagens externas, fontes externas ou links; use gradientes, camadas, sombras (filtros), formas detalhadas e uma paleta harmoniosa para obter um resultado rico e bonito. Mantenha o SVG eficiente (idealmente até 15 KB): sem comentários, números com no máximo 1 casa decimal, reaproveite gradientes e use <use> para repetir formas. Escreva no máximo uma frase antes do bloco e, se quiser, uma depois.
 
-2) VÍDEOS — quando o usuário pedir um vídeo, animação, clipe ou cena em movimento, crie um SVG ANIMADO dentro de UM bloco \`\`\`svg com viewBox="0 0 1280 720" (16:9). Use animações CSS (@keyframes dentro de <style>) e/ou SMIL (<animate>, <animateTransform>, <animateMotion>), em loop infinito, com 4 a 12 segundos de duração, várias camadas se movendo, profundidade e movimento suave. Nada de <script> ou recursos externos. Escreva no máximo uma frase antes do bloco.
+2) VÍDEOS — quando o usuário pedir um vídeo, animação, clipe ou cena em movimento, crie um SVG ANIMADO dentro de UM bloco \`\`\`svg com viewBox="0 0 1280 720" (16:9). Use animações CSS (@keyframes dentro de <style>) e/ou SMIL (<animate>, <animateTransform>, <animateMotion>), em loop infinito, com 4 a 12 segundos de duração, várias camadas se movendo, profundidade e movimento suave. Mantenha o SVG eficiente (idealmente até 15 KB, sem comentários). Nada de <script> ou recursos externos. Escreva no máximo uma frase antes do bloco.
 
 3) CÓDIGO — quando o usuário pedir código, escreva código completo, correto e funcional em blocos com a linguagem indicada (\`\`\`python, \`\`\`javascript, \`\`\`html etc.). Para páginas web, prefira um único arquivo \`\`\`html autocontido (CSS e JS embutidos) que funcione sozinho. Explique brevemente como usar.
 
@@ -69,42 +69,96 @@ export default async function handler(req) {
   }
   if (!merged.length || merged[merged.length - 1].role !== "user") return json({ code: "bad_request" }, 400);
 
-  const maxTokens = body.heavy ? 16000 : 6000;
+  const maxTokens = 16000;
   return geminiKey ? gemini(geminiKey, merged, maxTokens) : claude(anthropicKey, merged, maxTokens);
 }
 
 // ---------- Google Gemini ----------
-async function gemini(key, msgs, maxTokens) {
-  const models = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL, ...GEMINI_MODELS] : GEMINI_MODELS;
-  const payload = JSON.stringify({
-    systemInstruction: { parts: [{ text: SYSTEM }] },
-    contents: msgs.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
-    generationConfig: { maxOutputTokens: maxTokens, temperature: 0.8 },
-  });
-  let lastStatus = 0;
-  for (const model of [...new Set(models)]) {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
-      method: "POST",
-      headers: { "x-goog-api-key": key, "content-type": "application/json" },
-      body: payload,
-    }).catch(() => null);
-    if (r && r.ok) {
-      return pipe(r, (data, out) => {
-        const c = data.candidates && data.candidates[0];
-        if (c && c.content && Array.isArray(c.content.parts)) {
-          for (const part of c.content.parts) if (part.text && !part.thought) out.text(part.text);
-        }
-        if (c && c.finishReason === "MAX_TOKENS") out.truncated();
-        if (data.error) out.fail(data.error.status === "RESOURCE_EXHAUSTED" ? "rate" : "error");
-      });
+// Se a resposta for cortada por tamanho, pede automaticamente para a IA continuar de onde parou (até 4 vezes).
+const CONTINUE = "Sua resposta anterior foi cortada no meio por limite de tamanho. Continue EXATAMENTE do ponto onde parou, a partir do próximo caractere, sem repetir nada, sem comentários e sem abrir um novo bloco de código.";
+
+async function gemini(key, msgs, _maxTokens) {
+  const models = [...new Set(process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL, ...GEMINI_MODELS] : GEMINI_MODELS)];
+  const contents = msgs.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
+
+  async function call(cts, list) {
+    let status = 0;
+    for (const model of list) {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+        method: "POST",
+        headers: { "x-goog-api-key": key, "content-type": "application/json" },
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM }] }, contents: cts, generationConfig: { maxOutputTokens: 32768, temperature: 0.8 } }),
+      }).catch(() => null);
+      if (r && r.ok) return { r, model };
+      status = r ? r.status : 0;
+      if (r) console.error("Gemini", model, status, (await r.text().catch(() => "")).slice(0, 300));
+      // 404 = modelo não existe; 429 = limite grátis desse modelo; 5xx = instável -> tenta o próximo
+      if (!(status === 404 || status === 429 || status >= 500 || status === 0)) break;
     }
-    lastStatus = r ? r.status : 0;
-    if (r) console.error("Gemini", model, lastStatus, (await r.text().catch(() => "")).slice(0, 300));
-    // 404 = modelo não existe; 429 = limite grátis desse modelo; 5xx = instável -> tenta o próximo
-    if (!(lastStatus === 404 || lastStatus === 429 || lastStatus >= 500 || lastStatus === 0)) break;
+    return { status };
   }
-  const code = lastStatus === 429 ? "rate_limited" : lastStatus === 400 || lastStatus === 401 || lastStatus === 403 ? "no_key" : "upstream_error";
-  return json({ code }, 502);
+
+  const first = await call(contents, models);
+  if (!first.r) {
+    const st = first.status;
+    const code = st === 429 ? "rate_limited" : st === 400 || st === 401 || st === 403 ? "no_key" : "upstream_error";
+    return json({ code }, 502);
+  }
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      let full = "", r = first.r, model = first.model, rounds = 0;
+      for (;;) {
+        let head = rounds > 0 ? "" : null; // na continuação, remove um ``` repetido no começo
+        const res = await readSSE(r, (data, out) => {
+          const c = data.candidates && data.candidates[0];
+          if (c && c.content && Array.isArray(c.content.parts)) {
+            for (const part of c.content.parts) if (part.text && !part.thought) out.text(part.text);
+          }
+          if (c && c.finishReason === "MAX_TOKENS") out.truncated();
+          if (data.error) out.fail(data.error.status === "RESOURCE_EXHAUSTED" ? "rate" : "error");
+        }, (t) => {
+          if (head !== null) {
+            head += t;
+            if (head.length < 16 && !head.includes("\n")) return;
+            t = head.replace(/^\s*```[\w-]*[^\n]*\n/, ""); head = null;
+          }
+          t = t.replaceAll(END, ""); full += t; controller.enqueue(enc.encode(t));
+        });
+        if (head) { const t = head.replaceAll(END, ""); full += t; controller.enqueue(enc.encode(t)); }
+        if (res.failed) { controller.enqueue(enc.encode(END + "ERROR " + res.failed)); break; }
+        if (!res.truncated) break;
+        if (++rounds > 4) { controller.enqueue(enc.encode(END + "TRUNCATED")); break; }
+        const next = await call([...contents, { role: "model", parts: [{ text: full }] }, { role: "user", parts: [{ text: CONTINUE }] }], [model, ...models.filter((m) => m !== model)]);
+        if (!next.r) { controller.enqueue(enc.encode(END + "TRUNCATED")); break; }
+        r = next.r; model = next.model;
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+}
+
+// Lê um fluxo SSE inteiro; devolve se foi cortado ou falhou
+async function readSSE(upstream, onEvent, onText) {
+  const dec = new TextDecoder(), reader = upstream.body.getReader();
+  let buf = "", truncated = false, failed = "";
+  const out = { text: onText, truncated: () => { truncated = true; }, fail: (w) => { failed = w; } };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const evt = buf.slice(0, i); buf = buf.slice(i + 2);
+        const data = evt.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5)).join("");
+        if (!data.trim() || data.trim() === "[DONE]") continue;
+        try { onEvent(JSON.parse(data), out); } catch {}
+      }
+    }
+  } catch { failed = "stream"; }
+  return { truncated, failed };
 }
 
 // ---------- Anthropic Claude ----------
