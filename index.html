@@ -190,6 +190,14 @@ button:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid va
 .filecard .src pre{margin:0;max-height:300px;overflow:auto;padding:12px;font-family:var(--f-mono);font-size:12px;background:var(--code-bg);color:#cfd3e6;white-space:pre-wrap;word-break:break-word}
 .fc-gen .fc-badge{animation:pulse 1.2s infinite}
 
+
+/* AI images & video */
+.aiimg .stage, .vidcard .stage{position:relative;overflow:hidden;background:var(--raised)}
+.aiimg .stage img{width:100%;height:100%;object-fit:cover}
+.aiimg .gen,.vidcard .gen{aspect-ratio:auto;width:100%;height:100%;position:absolute;inset:0}
+.vidcard canvas{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#05070d}
+.vstatus{position:absolute;left:12px;bottom:12px;background:rgba(5,7,13,.72);color:#e6e8f2;font-size:13px;padding:6px 10px;border-radius:8px}
+.img-err{position:absolute;inset:0;display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;text-align:center;padding:16px;color:var(--danger);font-size:14px}
 .scrim{display:none}
 @media (max-width:820px){
   .app{grid-template-columns:1fr}
@@ -249,7 +257,7 @@ button:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid va
           </button>
         </div>
       </form>
-      <div class="hint">O noxosIA pode cometer erros. Imagens e vídeos são arte vetorial (SVG). Arquivos: PDF, Word, Excel, PowerPoint, ZIP, imagens, código e texto.</div>
+      <div class="hint">O noxosIA pode cometer erros. Imagens e vídeos são gerados por IA. Arquivos: PDF, Word, Excel, PowerPoint, ZIP, imagens, código e texto.</div>
     </div>
   </main>
 </div>
@@ -263,8 +271,8 @@ const sendBtn = $("send"), sendIcon = $("sendIcon");
 
 
 const MODE_HINT = {
-  imagem: "[Modo imagem: responda com uma imagem em SVG estático]\n",
-  video: "[Modo vídeo: responda com um vídeo em SVG animado 16:9 em loop]\n",
+  imagem: "[Modo imagem: gere a imagem com um bloco ```imagem]\n",
+  video: "[Modo vídeo: gere o vídeo com um bloco ```video]\n",
   codigo: "[Modo código: responda com código completo e funcional]\n",
   arquivo: "[Modo arquivo: entregue o resultado como arquivo(s) para baixar, usando blocos ````file nome.ext]\n",
   auto: ""
@@ -424,6 +432,8 @@ function fileCard(name, code, closed, streaming){
 function codeBlock(info, code, closed, streaming){
   const first = (info.split(/\s+/)[0] || "").toLowerCase();
   if (first === "file" || first === "arquivo") return fileCard(info.slice(first.length).trim(), code, closed, streaming);
+  if (first === "imagem" || first === "image" || first === "img") return imageCard(code, closed, streaming);
+  if (first === "video" || first === "vídeo") return videoCard(code, closed, streaming);
   const lang = first;
   const looksSvg = lang === "svg" || ((lang === "xml" || lang === "") && /^\s*<svg[\s>]/.test(code));
   if (looksSvg){
@@ -488,7 +498,7 @@ function renderChat(){
   thread.innerHTML = "";
   for (const m of current.msgs){
     if (m.role === "user") thread.appendChild(userEl(m.display || m.content));
-    else { const el = botEl(); const bot = el.querySelector(".bot"); bot.innerHTML = renderMarkdown(m.content, false); highlight(bot); thread.appendChild(el); }
+    else { const el = botEl(); const bot = el.querySelector(".bot"); bot.innerHTML = renderMarkdown(m.content, false); highlight(bot); thread.appendChild(el); hydrate(bot); }
   }
   renderList(); requestAnimationFrame(toBottom);
 }
@@ -551,7 +561,7 @@ async function send(text){
 
   busy = true; ctl = new AbortController(); updateSend();
   let last = "", raf = 0;
-  const paint = (streaming) => { const stick = nearBottom(); bot.innerHTML = renderMarkdown(last, streaming); if (!streaming) highlight(bot); if (stick) toBottom(); };
+  const paint = (streaming) => { const stick = nearBottom(); bot.innerHTML = renderMarkdown(last, streaming); if (!streaming) highlight(bot); hydrate(bot); if (stick) toBottom(); };
   const heavy = usedMode === "codigo" || usedMode === "video" || usedMode === "arquivo";
   try {
     const { text: answer, truncated } = await streamChat(turns, heavy, ctl.signal,
@@ -625,10 +635,25 @@ thread.addEventListener("click", async (e) => {
   } else if (act === "png"){
     toPng(blk.code).then(b => saveFile("noxosia-imagem.png", b)).catch(() => toast("Não consegui converter para PNG."));
   } else if (act === "src"){
-    const label = host.classList.contains("filecard") ? "Ver conteúdo" : "Código";
+    const label = host.classList.contains("filecard") ? "Ver conteúdo" : host.classList.contains("aiimg") ? "Prompt" : host.classList.contains("vidcard") ? "Roteiro" : "Código";
     host.classList.toggle("show-src"); btn.textContent = host.classList.contains("show-src") ? "Ocultar" : label;
+  } else if (act === "imgdl"){
+    const url = blk.spec && (imgCache.get(imgKey(blk.spec)) || {}).url;
+    if (!url){ toast("A imagem ainda está sendo gerada."); return; }
+    try { const b = await (await fetch(url)).blob(); saveFile("noxosia-imagem." + (b.type.includes("png") ? "png" : "jpg"), b); }
+    catch { window.open(url, "_blank", "noopener"); }
+  } else if (act === "redo"){
+    blk.spec = {...blk.spec, seed: Math.floor(Math.random() * 1e9)};
+    host.querySelector(".stage").innerHTML = imgStage(blk.spec); hydrate(host.parentElement);
+  } else if (act === "retry"){
+    imgCache.delete(imgKey(blk.spec)); host.querySelector(".stage").innerHTML = imgStage(blk.spec); hydrate(host.parentElement);
+  } else if (act === "vplay"){
+    if (!blk.player) return; blk.player.toggle(); btn.textContent = blk.player.playing ? "Pausar" : "Reproduzir";
+  } else if (act === "vdl"){
+    if (blk.player) recordVideo(btn, blk.player);
   } else if (act === "full"){
-    const img = host.querySelector("img");
+    const img = host.querySelector("img") || host.querySelector("canvas");
+    if (!img){ toast("A imagem ainda está sendo gerada."); return; }
     try { await (img.requestFullscreen ? img.requestFullscreen() : Promise.reject()); } catch { toast("Tela cheia não está disponível aqui."); }
   }
 });
@@ -639,6 +664,199 @@ async function saveFile(name, data){
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000); toast("Download iniciado.");
 }
+
+// ---------- AI images (FLUX) ----------
+const ASPECT_CSS = {"1:1":"1/1","16:9":"16/9","9:16":"9/16","4:3":"4/3","3:4":"3/4"};
+function hashSeed(str){ let h = 2166136261; for (let i = 0; i < str.length; i++){ h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) % 2147483647; }
+function parseSpec(code){ try { return JSON.parse(code); } catch { try { return parseJson(code); } catch { return null; } } }
+const imgKey = (s) => `${s.aspect || "1:1"}|${s.seed}|${s.prompt}`;
+let idbP = null;
+function idb(){ return idbP ||= new Promise((res) => { try { const r = indexedDB.open("noxosia", 1); r.onupgradeneeded = () => r.result.createObjectStore("img"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch { res(null); } }); }
+async function idbGet(k){ try { const db = await idb(); if (!db) return null; return await new Promise((res) => { const q = db.transaction("img").objectStore("img").get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch { return null; } }
+async function idbPut(k, v){ try { const db = await idb(); if (db) db.transaction("img", "readwrite").objectStore("img").put(v, k); } catch {} }
+let pollChain = Promise.resolve(), lastPoll = 0;
+function pollQueue(fn){ // Pollinations grátis aceita ~1 imagem a cada 15 s
+  const run = pollChain.then(async () => { const wait = lastPoll + 15500 - Date.now(); if (wait > 0) await new Promise(r => setTimeout(r, wait)); lastPoll = Date.now(); return fn(); });
+  pollChain = run.catch(() => {}); return run;
+}
+async function fetchImage(spec){
+  let res;
+  try { res = await fetch("/api/image", {method:"POST", headers:{"content-type":"application/json", "x-access-code": accessCode}, body: JSON.stringify({prompt: spec.prompt, seed: spec.seed, aspect: spec.aspect || "1:1"})}); }
+  catch { throw new Error("rede"); }
+  if (res.status === 401) { showAccess(); throw new Error("codigo"); }
+  if (!res.ok) throw new Error("servidor");
+  if ((res.headers.get("content-type") || "").startsWith("image/")) return {blob: await res.blob()};
+  const j = await res.json();
+  if (!j.url) throw new Error("servidor");
+  return pollQueue(async () => {
+    for (let tries = 0; tries < 3; tries++){
+      try {
+        const r = await fetch(j.url);
+        if (r.ok && (r.headers.get("content-type") || "").startsWith("image/")) return {blob: await r.blob()};
+        if (r.status !== 429 && r.status < 500) break;
+      } catch { return {direct: j.url}; } // sem permissão de leitura: mostra direto do Pollinations
+      await new Promise(r => setTimeout(r, 16000));
+    }
+    throw new Error("limite");
+  });
+}
+const imgCache = new Map();
+function getImage(spec){
+  const key = imgKey(spec);
+  if (imgCache.has(key)) return imgCache.get(key);
+  const entry = {state:"loading"};
+  entry.p = (async () => {
+    const cached = await idbGet(key);
+    if (cached) return URL.createObjectURL(cached);
+    const r = await fetchImage(spec);
+    if (r.direct) return r.direct;
+    idbPut(key, r.blob); return URL.createObjectURL(r.blob);
+  })().then(url => { entry.state = "ok"; entry.url = url; return url; }, err => { entry.state = "err"; entry.err = err; throw err; });
+  entry.p.catch(() => {});
+  imgCache.set(key, entry); return entry;
+}
+function imageCard(code, closed, streaming){
+  const wait = (t) => `<div class="media"><div class="gen"><div>${t}</div><div class="bar"><i></i></div></div></div>`;
+  if (!closed) return streaming ? wait("Preparando imagem…") : `<div class="media"><div class="gen"><div style="color:var(--danger)">O pedido de imagem ficou incompleto. Peça de novo.</div></div></div>`;
+  const spec = parseSpec(code);
+  if (!spec || !spec.prompt) return `<p class="err">Não consegui ler o pedido de imagem. Peça de novo.</p>`;
+  spec.prompt = String(spec.prompt); spec.aspect = ASPECT_CSS[spec.aspect] ? spec.aspect : "1:1";
+  spec.seed = Math.abs(parseInt(spec.seed, 10)) || hashSeed(spec.prompt);
+  const id = ++blockSeq; blocks.set(id, {kind:"aiimg", spec});
+  return `<figure class="media aiimg" data-id="${id}" style="margin:0 0 1em">
+    <div class="stage" style="aspect-ratio:${(imgCache.get(imgKey(spec)) || {}).ratio || ASPECT_CSS[spec.aspect]}">${imgStage(spec)}</div>
+    <div class="media-bar"><span class="kind">Imagem · IA</span>
+      <button class="mbtn" data-act="imgdl" type="button">Baixar</button>
+      <button class="mbtn" data-act="full" type="button">Tela cheia</button>
+      <button class="mbtn" data-act="redo" type="button">Gerar outra</button>
+      <button class="mbtn" data-act="src" type="button">Prompt</button></div>
+    <div class="src"><pre>${esc(spec.prompt)}</pre></div></figure>`;
+}
+function imgStage(spec){
+  const e = imgCache.get(imgKey(spec));
+  if (e && e.state === "ok") return `<img src="${esc(e.url)}" alt="Imagem gerada pela noxosIA">`;
+  if (e && e.state === "err") return `<div class="img-err"><div>${e.err && e.err.message === "limite" ? "O gerador de imagens grátis está no limite agora. Espere um pouco." : "Não consegui gerar esta imagem."}</div><button class="mbtn" data-act="retry" type="button">Tentar de novo</button></div>`;
+  return `<div class="gen"><div>Gerando imagem…</div><div class="bar"><i></i></div></div>`;
+}
+function hydrate(root){
+  root.querySelectorAll(".aiimg[data-id]").forEach(fig => {
+    const blk = blocks.get(+fig.dataset.id); if (!blk) return;
+    const e = getImage(blk.spec);
+    const fit = () => { const st = fig.querySelector(".stage"), im = st && st.querySelector("img"); if (!im) return;
+      const set = () => { if (im.naturalWidth){ e.ratio = im.naturalWidth + "/" + im.naturalHeight; st.style.aspectRatio = e.ratio; } };
+      if (im.complete && im.naturalWidth) set(); else { im.addEventListener("load", set, {once:true});
+        im.addEventListener("error", () => { e.state = "err"; e.err = new Error("limite"); st.innerHTML = imgStage(blk.spec); }, {once:true}); } };
+    if (e.state === "loading") e.p.then(() => {}, () => {}).finally(() => { if (fig.isConnected){ fig.querySelector(".stage").innerHTML = imgStage(blk.spec); fit(); } });
+    else fit();
+  });
+  root.querySelectorAll(".vidcard[data-id]").forEach(fig => {
+    const blk = blocks.get(+fig.dataset.id); if (!blk) return;
+    let pl = players.get(blk.key); if (!pl){ pl = new VideoPlayer(blk.spec); players.set(blk.key, pl); }
+    blk.player = pl; pl.attach(fig.querySelector("canvas"), fig.querySelector(".vstatus"));
+  });
+}
+
+// ---------- AI video (cenas geradas + movimento) ----------
+const players = new Map();
+function videoCard(code, closed, streaming){
+  const wait = (t) => `<div class="media"><div class="gen"><div>${t}</div><div class="bar"><i></i></div></div></div>`;
+  if (!closed) return streaming ? wait("Escrevendo o roteiro do vídeo…") : `<div class="media"><div class="gen"><div style="color:var(--danger)">O roteiro do vídeo ficou incompleto. Peça de novo.</div></div></div>`;
+  const spec = parseSpec(code);
+  const scenes = spec && Array.isArray(spec.scenes) ? spec.scenes.filter(s => s && s.prompt).slice(0, 8) : [];
+  if (!scenes.length) return `<p class="err">Não consegui ler o roteiro do vídeo. Peça de novo.</p>`;
+  spec.scenes = scenes; spec.sec = Math.min(6, Math.max(2, Number(spec.seconds_per_scene) || 3.5));
+  const id = ++blockSeq; blocks.set(id, {kind:"video", spec, key: String(hashSeed(code))});
+  return `<figure class="media vidcard" data-id="${id}" style="margin:0 0 1em;max-width:720px">
+    <div class="stage"><canvas width="1280" height="720"></canvas><div class="vstatus">Preparando…</div></div>
+    <div class="media-bar"><span class="kind">Vídeo · IA · ${scenes.length} cenas</span>
+      <button class="mbtn" data-act="vplay" type="button">Pausar</button>
+      <button class="mbtn" data-act="vdl" type="button">Baixar vídeo</button>
+      <button class="mbtn" data-act="src" type="button">Roteiro</button></div>
+    <div class="src"><pre>${esc(scenes.map((s, i) => `Cena ${i + 1}: ${s.caption ? s.caption + "\n" : ""}${s.prompt}`).join("\n\n"))}</pre></div></figure>`;
+}
+class VideoPlayer {
+  constructor(spec){
+    this.spec = spec; this.imgs = []; this.done = 0; this.failed = 0; this.playing = true; this.offset = 0; this.t0 = performance.now();
+    this.status = "Gerando cena 1 de " + spec.scenes.length + "…"; this.load();
+  }
+  async load(){
+    const n = this.spec.scenes.length;
+    for (let i = 0; i < n; i++){
+      const sc = this.spec.scenes[i];
+      this.status = `Gerando cena ${i + 1} de ${n}…`; this.paintStatus();
+      try {
+        const url = await getImage({prompt: String(sc.prompt), seed: hashSeed(String(sc.prompt)) + i, aspect: "16:9"}).p;
+        this.imgs[i] = await new Promise((res, rej) => { const im = new Image(); if (/^https?:/.test(url)) im.crossOrigin = "anonymous"; im.onload = () => res(im); im.onerror = rej; im.src = url; });
+      } catch { this.failed++; }
+      this.done++;
+    }
+    this.status = this.failed === n ? "Não consegui gerar as cenas. O gerador grátis pode estar no limite; tente mais tarde." : this.failed ? `${this.failed} cena(s) não foram geradas.` : "";
+    this.t0 = performance.now(); this.paintStatus();
+  }
+  get ready(){ return this.done === this.spec.scenes.length && this.imgs.some(Boolean); }
+  attach(canvas, statusEl){ this.canvas = canvas; this.statusEl = statusEl; this.paintStatus(); this.loop(); }
+  paintStatus(){ if (this.statusEl && this.statusEl.isConnected){ this.statusEl.textContent = this.status; this.statusEl.hidden = !this.status; } }
+  loop(){ if (this.raf) return; const tick = (t) => { this.raf = 0; if (!this.canvas || !this.canvas.isConnected) return; this.draw(t); this.raf = requestAnimationFrame(tick); }; this.raf = requestAnimationFrame(tick); }
+  time(t){ return this.playing ? t - this.t0 : this.offset; }
+  toggle(){ if (this.playing){ this.offset = performance.now() - this.t0; this.playing = false; } else { this.t0 = performance.now() - this.offset; this.playing = true; } }
+  restart(){ this.t0 = performance.now(); this.playing = true; }
+  draw(t){
+    const c = this.canvas, g = c.getContext("2d"), W = c.width, H = c.height;
+    const scenes = this.spec.scenes, per = this.spec.sec * 1000, fade = 700, total = per * scenes.length;
+    g.fillStyle = "#05070d"; g.fillRect(0, 0, W, H);
+    const avail = this.imgs.map((im, i) => im ? i : -1).filter(i => i >= 0);
+    if (!avail.length){ g.fillStyle = "#8d93b0"; g.font = "500 34px Inter, system-ui, sans-serif"; g.textAlign = "center"; g.fillText("Gerando as cenas do vídeo…", W / 2, H / 2); return; }
+    const time = this.time(t) % total, i = Math.floor(time / per), local = (time % per) / per;
+    const draw = (idx, p, alpha) => {
+      const im = this.imgs[idx]; if (!im) return;
+      const z = 1.04 + 0.12 * p, dir = idx % 2 ? 1 : -1;
+      const s = Math.max(W / im.width, H / im.height) * z, w = im.width * s, h = im.height * s;
+      const x = (W - w) / 2 + dir * (p - 0.5) * W * 0.04, y = (H - h) / 2 + (p - 0.5) * H * 0.03;
+      g.globalAlpha = alpha; g.drawImage(im, x, y, w, h); g.globalAlpha = 1;
+    };
+    draw(this.imgs[i] ? i : avail[0], local, 1);
+    const fadeStart = 1 - fade / per;
+    if (local > fadeStart) draw((i + 1) % scenes.length, 0, (local - fadeStart) / (1 - fadeStart));
+    const sc = scenes[i]; g.textAlign = "center";
+    if (sc && sc.caption){
+      const a = Math.min(1, local * 5, (1 - local) * 5);
+      g.globalAlpha = Math.max(0, a); g.font = "600 40px Inter, system-ui, sans-serif";
+      g.shadowColor = "rgba(0,0,0,.85)"; g.shadowBlur = 14; g.fillStyle = "#fff";
+      wrapText(g, String(sc.caption), W / 2, H - 70, W - 160, 48);
+      g.shadowBlur = 0; g.globalAlpha = 1;
+    }
+    if (i === 0 && this.spec.title && local < 0.6){
+      g.globalAlpha = Math.min(1, (0.6 - local) * 4); g.font = "700 64px Unbounded, Inter, system-ui, sans-serif";
+      g.shadowColor = "rgba(0,0,0,.8)"; g.shadowBlur = 20; g.fillStyle = "#fff"; g.fillText(String(this.spec.title).slice(0, 40), W / 2, H / 2); g.shadowBlur = 0; g.globalAlpha = 1;
+    }
+  }
+}
+function wrapText(g, text, x, y, maxW, lh){
+  const words = text.split(/\s+/), lines = []; let line = "";
+  for (const w of words){ const t = line ? line + " " + w : w; if (g.measureText(t).width > maxW && line){ lines.push(line); line = w; } else line = t; }
+  if (line) lines.push(line);
+  lines.slice(-2).forEach((l, k, arr) => g.fillText(l, x, y - (arr.length - 1 - k) * lh));
+}
+async function recordVideo(btn, pl){
+  if (!pl.ready){ toast("Espere todas as cenas ficarem prontas."); return; }
+  if (!pl.canvas || !pl.canvas.captureStream || !window.MediaRecorder){ toast("Seu navegador não consegue gravar o vídeo. Use o Chrome."); return; }
+  const types = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"];
+  const type = types.find(t => MediaRecorder.isTypeSupported(t)) || "";
+  let stream; try { stream = pl.canvas.captureStream(30); } catch { toast("Não consegui gravar este vídeo."); return; }
+  const rec = new MediaRecorder(stream, type ? {mimeType: type, videoBitsPerSecond: 6e6} : undefined), chunks = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const total = pl.spec.sec * 1000 * pl.spec.scenes.length;
+  const old = btn.textContent; btn.disabled = true;
+  pl.restart(); rec.start(250);
+  const t0 = Date.now(), timer = setInterval(() => { btn.textContent = `Gravando… ${Math.max(0, Math.ceil((total - (Date.now() - t0)) / 1000))}s`; }, 250);
+  toast("Gravando o vídeo. Deixe esta aba aberta.");
+  await new Promise(r => setTimeout(r, total + 150));
+  rec.stop(); await new Promise(r => rec.onstop = r); clearInterval(timer);
+  btn.disabled = false; btn.textContent = old;
+  const mime = rec.mimeType || type || "video/webm";
+  saveFile(`noxosia-video.${mime.includes("mp4") ? "mp4" : "webm"}`, new Blob(chunks, {type: mime}));
+}
+
 // ---------- file builders ----------
 const LANG_EXT = {python:"py", py:"py", javascript:"js", js:"js", typescript:"ts", ts:"ts", java:"java", c:"c", cpp:"cpp", "c++":"cpp", csharp:"cs", cs:"cs", go:"go", rust:"rs", php:"php", ruby:"rb", bash:"sh", sh:"sh", shell:"sh", powershell:"ps1", sql:"sql", css:"css", html:"html", json:"json", kotlin:"kt", swift:"swift", dart:"dart", lua:"lua", r:"r", markdown:"md", md:"md", csv:"csv", xml:"xml", yaml:"yml", yml:"yml", svg:"svg", jsx:"jsx", tsx:"tsx", vue:"vue", bat:"bat"};
 const CDN = "https://cdnjs.cloudflare.com/ajax/libs/";

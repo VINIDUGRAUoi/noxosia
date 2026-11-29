@@ -25,6 +25,18 @@ Não precisa de cartão de crédito. A cota grátis tem um limite de mensagens p
 
 > No plano grátis, o Google pode usar as conversas para melhorar os produtos dele. Por isso, não coloque senhas nem dados pessoais nas conversas.
 
+## Passo 1B: Imagens realistas grátis com a Cloudflare (recomendado)
+
+Sem este passo, as imagens e os vídeos ainda funcionam pelo **Pollinations** (grátis, sem cadastro), mas ficam mais lentos: cerca de 1 imagem a cada 15 segundos, e às vezes com marca d'água. Com a Cloudflare, cada imagem fica pronta em poucos segundos, com cerca de **170 imagens grátis por dia**.
+
+1. Entre em **dash.cloudflare.com** e crie uma conta grátis (não precisa de cartão).
+2. **Pegue o Account ID:** no menu, clique em **Workers AI** (ou em **AI**, depois **Workers AI**). Clique em **Use REST API** e copie o **Account ID** que aparece. Ele também fica na página inicial da conta, no lado direito.
+3. **Crie a chave:** na mesma tela, clique em **Create a Workers AI API Token** (ou vá em **My Profile**, depois **API Tokens**, depois **Create Token** e escolha o modelo **Workers AI**). Confirme e **copie o token**. Ele só aparece uma vez.
+4. Na Vercel, vá em **Settings**, depois **Environment Variables**, e adicione:
+   - `CLOUDFLARE_ACCOUNT_ID` com o Account ID
+   - `CLOUDFLARE_API_TOKEN` com o token
+5. Vá em **Deployments**, clique nos **⋯** do primeiro e depois em **Redeploy**.
+
 ## Passo 2: Coloque os arquivos no GitHub
 
 1. Entre em **github.com** e crie sua conta.
@@ -91,6 +103,8 @@ Com a chave grátis do Gemini você **não paga nada**: quando a cota do dia aca
 | `GEMINI_API_KEY` | Chave grátis do Google Gemini (recomendada). |
 | `ANTHROPIC_API_KEY` | Chave do Claude (paga, opcional). Usada só se não houver `GEMINI_API_KEY`. |
 | `GEMINI_MODEL` | Escolhe o modelo do Gemini (padrão: `gemini-3.5-flash`). |
+| `CLOUDFLARE_ACCOUNT_ID` | Conta da Cloudflare, para gerar imagens com o FLUX (grátis). |
+| `CLOUDFLARE_API_TOKEN` | Token da Cloudflare com permissão de Workers AI. |
 | `ACCESS_CODE` | Senha para usar o site. |
 | `MODEL` | Modelo do Claude, se usar a chave paga (padrão: `claude-sonnet-5-5`). |
 
@@ -104,6 +118,7 @@ Com a chave grátis do Gemini você **não paga nada**: quando a cota do dia aca
 
 - `index.html`: o site inteiro (tela, chat, criação de arquivos)
 - `api/chat.js`: o servidor que conversa com a IA e guarda sua chave em segredo
+- `api/image.js`: o servidor que gera as imagens (FLUX na Cloudflare ou Pollinations)
 - `manifest.webmanifest`, `sw.js`, `icon-192.png`, `icon-512.png`: fazem o site virar app no celular
 - `favicon.svg`: ícone da aba do navegador
 - `og-image.png`: imagem que aparece quando alguém compartilha o link
