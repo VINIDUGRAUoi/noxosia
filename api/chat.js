@@ -35,6 +35,7 @@ Escreva uma frase curta antes do bloco. Pode criar vários arquivos na mesma res
 Para todo o resto, converse normalmente e ajude da melhor forma possível. Nunca diga que não consegue criar imagens, vídeos ou arquivos: use os formatos descritos acima.`;
 
 const END = "\u0000";
+const PING = "\u0001"; // sinal invisível para manter a conexão viva
 const enc = new TextEncoder();
 const json = (obj, status) => new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
 
@@ -81,14 +82,26 @@ async function gemini(key, msgs, _maxTokens) {
   const models = [...new Set(process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL, ...GEMINI_MODELS] : GEMINI_MODELS)];
   const contents = msgs.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
 
+  // Pensamento curto: a IA começa a responder mais rápido (o plano grátis da Vercel corta respostas lentas)
+  let think = true;
+  const request = (model, cts) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+    method: "POST",
+    headers: { "x-goog-api-key": key, "content-type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: SYSTEM }] },
+      contents: cts,
+      generationConfig: { maxOutputTokens: 32768, temperature: 0.8, ...(think ? { thinkingConfig: { thinkingBudget: 1024 } } : {}) },
+    }),
+  }).catch(() => null);
+
   async function call(cts, list) {
     let status = 0;
     for (const model of list) {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
-        method: "POST",
-        headers: { "x-goog-api-key": key, "content-type": "application/json" },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM }] }, contents: cts, generationConfig: { maxOutputTokens: 32768, temperature: 0.8 } }),
-      }).catch(() => null);
+      let r = await request(model, cts);
+      if (r && r.status === 400 && think) { // modelo não aceita configurar o pensamento: tenta sem
+        console.error("Gemini", model, "400 com thinkingConfig:", (await r.text().catch(() => "")).slice(0, 200));
+        think = false; r = await request(model, cts);
+      }
       if (r && r.ok) return { r, model };
       status = r ? r.status : 0;
       if (r) console.error("Gemini", model, status, (await r.text().catch(() => "")).slice(0, 300));
@@ -98,15 +111,21 @@ async function gemini(key, msgs, _maxTokens) {
     return { status };
   }
 
-  const first = await call(contents, models);
-  if (!first.r) {
-    const st = first.status;
-    const code = st === 429 ? "rate_limited" : st === 400 || st === 401 || st === 403 ? "no_key" : "upstream_error";
-    return json({ code }, 502);
-  }
-
+  // Responde ao navegador NA HORA e manda um sinal invisível a cada 5 s enquanto a IA pensa,
+  // para a conexão não ser cortada por demora.
   const stream = new ReadableStream({
     async start(controller) {
+      let lastSend = Date.now();
+      const send = (t) => { lastSend = Date.now(); controller.enqueue(enc.encode(t)); };
+      const ping = setInterval(() => { if (Date.now() - lastSend > 4500) send(PING); }, 5000);
+      send(PING);
+      try {
+      const first = await call(contents, models);
+      if (!first.r) {
+        const st = first.status;
+        send(END + "ERROR " + (st === 429 ? "rate" : st === 400 || st === 401 || st === 403 ? "no_key" : "upstream"));
+        return;
+      }
       let full = "", r = first.r, model = first.model, rounds = 0;
       for (;;) {
         let head = rounds > 0 ? "" : null; // na continuação, remove um ``` repetido no começo
@@ -123,17 +142,18 @@ async function gemini(key, msgs, _maxTokens) {
             if (head.length < 16 && !head.includes("\n")) return;
             t = head.replace(/^\s*```[\w-]*[^\n]*\n/, ""); head = null;
           }
-          t = t.replaceAll(END, ""); full += t; controller.enqueue(enc.encode(t));
+          t = t.replaceAll(END, "").replaceAll(PING, ""); full += t; send(t);
         });
-        if (head) { const t = head.replaceAll(END, ""); full += t; controller.enqueue(enc.encode(t)); }
-        if (res.failed) { controller.enqueue(enc.encode(END + "ERROR " + res.failed)); break; }
+        if (head) { const t = head.replaceAll(END, ""); full += t; send(t); }
+        if (res.failed) { send(END + "ERROR " + res.failed); break; }
         if (!res.truncated) break;
-        if (++rounds > 4) { controller.enqueue(enc.encode(END + "TRUNCATED")); break; }
+        if (++rounds > 4) { send(END + "TRUNCATED"); break; }
         const next = await call([...contents, { role: "model", parts: [{ text: full }] }, { role: "user", parts: [{ text: CONTINUE }] }], [model, ...models.filter((m) => m !== model)]);
-        if (!next.r) { controller.enqueue(enc.encode(END + "TRUNCATED")); break; }
+        if (!next.r) { send(END + "TRUNCATED"); break; }
         r = next.r; model = next.model;
       }
-      controller.close();
+      } catch (e) { console.error(e); try { send(END + "ERROR upstream"); } catch {} }
+      finally { clearInterval(ping); controller.close(); }
     },
   });
   return new Response(stream, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });

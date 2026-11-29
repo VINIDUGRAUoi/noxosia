@@ -322,13 +322,13 @@ async function streamChat(messages, heavy, signal, onText){
   try {
     res = await fetch("/api/chat", {method:"POST", signal, headers:{"content-type":"application/json", "x-access-code": accessCode}, body: JSON.stringify({messages, heavy})});
   } catch (e) { throw {code: signal.aborted ? "cancelled" : "upstream_error"}; }
-  if (!res.ok){ let j = {}; try { j = await res.json(); } catch {} throw {code: j.code || "upstream_error"}; }
+  if (!res.ok){ let j = {}; try { j = await res.json(); } catch {} throw {code: j.code || (res.status === 504 ? "timeout" : "upstream_error")}; }
   const reader = res.body.getReader(), dec = new TextDecoder(); let raw = "";
   try {
-    for (;;){ const {done, value} = await reader.read(); if (done) break; raw += dec.decode(value, {stream:true}); const vis = raw.split(END)[0]; if (vis) onText(vis); }
+    for (;;){ const {done, value} = await reader.read(); if (done) break; raw += dec.decode(value, {stream:true}).replace(/\u0001/g, ""); const vis = raw.split(END)[0]; if (vis) onText(vis); }
   } catch (e) { throw {code: signal.aborted ? "cancelled" : "upstream_error", text: raw.split(END)[0]}; }
   const [text, tail = ""] = raw.split(END);
-  if (tail.startsWith("ERROR")) throw {code: tail.includes("rate") ? "rate_limited" : "upstream_error", text};
+  if (tail.startsWith("ERROR")) throw {code: tail.includes("rate") ? "rate_limited" : tail.includes("no_key") ? "no_key" : "upstream_error", text};
   if (!text.trim()) throw {code:"empty_completion"};
   return {text, truncated: tail.startsWith("TRUNCATED")};
 }
@@ -519,6 +519,7 @@ const ERRORS = {
   refused:"Não posso ajudar com esse pedido. Tente reformular.",
   empty_completion:"A resposta veio vazia. Tente pedir de outro jeito.",
   prompt_too_large:"A conversa ficou grande demais. Comece uma nova conversa.",
+  timeout:"A IA demorou demais para responder. Tente de novo ou peça algo mais simples.",
   upstream_error:"A conexão falhou. Tente enviar de novo."
 };
 
