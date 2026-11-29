@@ -6,19 +6,24 @@ Você vai precisar de 3 contas, e todas podem ser criadas com o mesmo e-mail:
 
 | Conta | Para quê | Custo |
 |---|---|---|
-| **Anthropic Console** (console.anthropic.com) | A "chave" que faz a IA responder | Paga por uso (você coloca créditos) |
+| **Google AI Studio** (aistudio.google.com) | A "chave" que faz a IA responder | **Grátis** (com limite diário) |
 | **GitHub** (github.com) | Guardar os arquivos do site | Grátis |
 | **Vercel** (vercel.com) | Deixar o site no ar | Grátis |
 
 ---
 
-## Passo 1: Pegue a chave da IA
+## Passo 1: Pegue a chave GRÁTIS da IA (Google Gemini)
 
-1. Entre em **console.anthropic.com** e crie sua conta.
-2. Vá em **Billing** e adicione créditos. Comece com pouco, por exemplo US$ 5.
-3. **Importante:** em **Limits**, defina um **limite de gasto mensal**. Assim você nunca paga mais do que quer.
-4. Vá em **API Keys**, clique em **Create Key** e copie a chave (começa com `sk-ant-...`).
+1. Entre em **aistudio.google.com** com sua conta do Google (a mesma do Gmail).
+2. Aceite os termos, se aparecerem.
+3. Clique em **Get API key** (ou "Obter chave de API"), no menu da esquerda ou no canto da tela.
+4. Clique em **Create API key** (ou "Criar chave de API"). Se ele pedir um projeto, deixe o que ele sugerir.
+5. Vai aparecer um código grande que começa com **AIza...**. Clique para **copiar**.
    Guarde em segredo e não mostre para ninguém.
+
+Não precisa de cartão de crédito. A cota grátis tem um limite de mensagens por minuto e por dia. Quando o limite acaba, a noxosIA tenta outro modelo grátis sozinha. Se todos acabarem, ela avisa e o limite volta no dia seguinte.
+
+> No plano grátis, o Google pode usar as conversas para melhorar os produtos dele. Por isso, não coloque senhas nem dados pessoais nas conversas.
 
 ## Passo 2: Coloque os arquivos no GitHub
 
@@ -36,7 +41,7 @@ Você vai precisar de 3 contas, e todas podem ser criadas com o mesmo e-mail:
 2. Clique em **Add New…** e depois em **Project**, então escolha o repositório `noxosia` e clique em **Import**.
 3. Em **Project Name**, deixe `noxosia`.
 4. Abra **Environment Variables** e adicione:
-   - Name: `ANTHROPIC_API_KEY`, Value: a chave que você copiou no Passo 1
+   - Name: `GEMINI_API_KEY`, Value: a chave **AIza...** que você copiou no Passo 1
 5. Clique em **Deploy** e espere cerca de 1 minuto.
 
 Pronto! O site fica em **https://noxosia.vercel.app**. Se esse nome já estiver em uso, a Vercel mostra outro endereço; veja o Passo 5.
@@ -72,9 +77,9 @@ Normalmente leva **de alguns dias a algumas semanas** para aparecer quando algu�
 
 ## Protegendo o seu dinheiro
 
-Cada mensagem gasta um pouco dos seus créditos da Anthropic. Se o site ficar público, qualquer pessoa pode usar.
+Com a chave grátis do Gemini você **não paga nada**: quando a cota do dia acaba, a IA só para de responder até o dia seguinte. Mas, se o site ficar público, outras pessoas também gastam a sua cota diária.
 
-- **Sempre defina o limite de gasto** no Anthropic Console (Passo 1).
+- **Nunca ative o faturamento (billing)** no Google AI Studio se não quiser ter custos.
 - **Quer liberar só para quem você escolher?** Na Vercel, vá em **Settings**, depois em **Environment Variables**, e adicione:
   - Name: `ACCESS_CODE`, Value: uma senha que você inventar
   Depois vá em **Deployments**, clique nos **⋯** do último e depois em **Redeploy**. Agora o site pede essa senha antes de responder.
@@ -83,14 +88,16 @@ Cada mensagem gasta um pouco dos seus créditos da Anthropic. Se o site ficar p�
 
 | Variável | O que faz |
 |---|---|
-| `ANTHROPIC_API_KEY` | **Obrigatória.** Sua chave da IA. |
+| `GEMINI_API_KEY` | Chave grátis do Google Gemini (recomendada). |
+| `ANTHROPIC_API_KEY` | Chave do Claude (paga, opcional). Usada só se não houver `GEMINI_API_KEY`. |
+| `GEMINI_MODEL` | Escolhe o modelo do Gemini (padrão: `gemini-3.5-flash`). |
 | `ACCESS_CODE` | Senha para usar o site. |
-| `MODEL` | Muda o modelo de IA (padrão: `claude-sonnet-5-5`). Use `claude-haiku-5-5` para gastar menos. |
+| `MODEL` | Modelo do Claude, se usar a chave paga (padrão: `claude-sonnet-5-5`). |
 
 ## Problemas comuns
 
-- **"O servidor ainda não tem a chave da IA configurada"**: falta a variável `ANTHROPIC_API_KEY` ou ela está errada. Corrija na Vercel e faça **Redeploy**.
-- **"Muitas mensagens… ou limite de uso atingido"**: acabaram os créditos ou você atingiu o limite. Veja o Billing no Anthropic Console.
+- **"O servidor ainda não tem a chave da IA configurada"**: falta a variável `GEMINI_API_KEY` ou ela está errada. Corrija na Vercel e faça **Redeploy** (em **Deployments**, clique nos **⋯** e depois em **Redeploy**).
+- **"Muitas mensagens… ou limite de uso atingido"**: a cota grátis do dia acabou. Espere algumas horas ou até o dia seguinte.
 - **A IA não responde nada**: confira se a pasta `api` foi enviada ao GitHub.
 
 ## O que tem nesta pasta

@@ -1,6 +1,11 @@
 // noxosIA — servidor (Vercel Edge Function)
 // Recebe as mensagens do site, chama a IA com a sua chave secreta e devolve a resposta em tempo real.
-// A chave fica só aqui no servidor (variável ANTHROPIC_API_KEY) e nunca vai para o navegador.
+// A chave fica só aqui no servidor e nunca vai para o navegador.
+//
+// Funciona com duas IAs. Configure UMA destas variáveis na Vercel:
+//   GEMINI_API_KEY    -> Google Gemini (tem cota GRÁTIS, sem cartão)   <- recomendado para começar
+//   ANTHROPIC_API_KEY -> Claude (pago por uso, respostas mais fortes)
+// Se as duas existirem, usa o Gemini.
 
 export const config = { runtime: "edge" };
 
@@ -30,13 +35,19 @@ Escreva uma frase curta antes do bloco. Pode criar vários arquivos na mesma res
 Para todo o resto, converse normalmente e ajude da melhor forma possível. Nunca diga que não consegue criar imagens, vídeos ou arquivos: use os formatos descritos acima.`;
 
 const END = "\u0000";
+const enc = new TextEncoder();
 const json = (obj, status) => new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
+
+// Modelos gratuitos do Gemini, em ordem de preferência. Se um não existir ou bater o limite do dia, tenta o próximo.
+// Você pode trocar com a variável GEMINI_MODEL (ex.: gemini-3.5-flash).
+const GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
 
 export default async function handler(req) {
   if (req.method !== "POST") return json({ code: "bad_request" }, 405);
 
-  const key = process.env.ANTHROPIC_API_KEY;
-  if (!key) return json({ code: "no_key" }, 500);
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const anthropicKey = process.env.ANTHROPIC_API_KEY;
+  if (!geminiKey && !anthropicKey) return json({ code: "no_key" }, 500);
 
   const required = process.env.ACCESS_CODE;
   if (required && req.headers.get("x-access-code") !== required) return json({ code: "access_denied" }, 401);
@@ -44,7 +55,7 @@ export default async function handler(req) {
   let body;
   try { body = await req.json(); } catch { return json({ code: "bad_request" }, 400); }
 
-  // Limpa e limita a conversa (protege o seu custo)
+  // Limpa e limita a conversa
   let msgs = (Array.isArray(body.messages) ? body.messages : [])
     .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
     .slice(-16)
@@ -58,58 +69,94 @@ export default async function handler(req) {
   }
   if (!merged.length || merged[merged.length - 1].role !== "user") return json({ code: "bad_request" }, 400);
 
-  const upstream = await fetch("https://api.anthropic.com/v1/messages", {
+  const maxTokens = body.heavy ? 16000 : 6000;
+  return geminiKey ? gemini(geminiKey, merged, maxTokens) : claude(anthropicKey, merged, maxTokens);
+}
+
+// ---------- Google Gemini ----------
+async function gemini(key, msgs, maxTokens) {
+  const models = process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL, ...GEMINI_MODELS] : GEMINI_MODELS;
+  const payload = JSON.stringify({
+    systemInstruction: { parts: [{ text: SYSTEM }] },
+    contents: msgs.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
+    generationConfig: { maxOutputTokens: maxTokens, temperature: 0.8 },
+  });
+  let lastStatus = 0;
+  for (const model of [...new Set(models)]) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+      method: "POST",
+      headers: { "x-goog-api-key": key, "content-type": "application/json" },
+      body: payload,
+    }).catch(() => null);
+    if (r && r.ok) {
+      return pipe(r, (data, out) => {
+        const c = data.candidates && data.candidates[0];
+        if (c && c.content && Array.isArray(c.content.parts)) {
+          for (const part of c.content.parts) if (part.text && !part.thought) out.text(part.text);
+        }
+        if (c && c.finishReason === "MAX_TOKENS") out.truncated();
+        if (data.error) out.fail(data.error.status === "RESOURCE_EXHAUSTED" ? "rate" : "error");
+      });
+    }
+    lastStatus = r ? r.status : 0;
+    if (r) console.error("Gemini", model, lastStatus, (await r.text().catch(() => "")).slice(0, 300));
+    // 404 = modelo não existe; 429 = limite grátis desse modelo; 5xx = instável -> tenta o próximo
+    if (!(lastStatus === 404 || lastStatus === 429 || lastStatus >= 500 || lastStatus === 0)) break;
+  }
+  const code = lastStatus === 429 ? "rate_limited" : lastStatus === 400 || lastStatus === 401 || lastStatus === 403 ? "no_key" : "upstream_error";
+  return json({ code }, 502);
+}
+
+// ---------- Anthropic Claude ----------
+async function claude(key, msgs, maxTokens) {
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({
-      model: process.env.MODEL || "claude-sonnet-5-5",
-      max_tokens: body.heavy ? 16000 : 6000,
-      system: SYSTEM,
-      messages: merged,
-      stream: true,
-    }),
+    body: JSON.stringify({ model: process.env.MODEL || "claude-sonnet-5-5", max_tokens: maxTokens, system: SYSTEM, messages: msgs, stream: true }),
   }).catch(() => null);
-
-  if (!upstream || !upstream.ok) {
-    const st = upstream ? upstream.status : 0;
-    if (upstream) console.error("Erro da API:", st, await upstream.text().catch(() => ""));
+  if (!r || !r.ok) {
+    const st = r ? r.status : 0;
+    if (r) console.error("Claude", st, (await r.text().catch(() => "")).slice(0, 300));
     const code = st === 429 || st === 529 ? "rate_limited" : st === 401 || st === 403 ? "no_key" : "upstream_error";
     return json({ code }, 502);
   }
+  return pipe(r, (data, out) => {
+    if (data.type === "content_block_delta" && data.delta && data.delta.type === "text_delta") out.text(data.delta.text);
+    else if (data.type === "message_delta" && data.delta && data.delta.stop_reason === "max_tokens") out.truncated();
+    else if (data.type === "error") out.fail(data.error && (data.error.type === "overloaded_error" || data.error.type === "rate_limit_error") ? "rate" : "error");
+  });
+}
 
-  // Converte o fluxo de eventos da API em texto simples para o site
-  const enc = new TextEncoder();
+// Lê o fluxo de eventos (SSE) da IA e manda só o texto para o site, em tempo real
+function pipe(upstream, onEvent) {
   const dec = new TextDecoder();
   const stream = new ReadableStream({
     async start(controller) {
       const reader = upstream.body.getReader();
-      let buf = "", truncated = false, failed = false;
+      let buf = "", truncated = false, failed = "";
+      const out = {
+        text: (t) => controller.enqueue(enc.encode(t.replaceAll(END, ""))),
+        truncated: () => { truncated = true; },
+        fail: (why) => { failed = why; },
+      };
       try {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          buf += dec.decode(value, { stream: true });
+          buf += dec.decode(value, { stream: true }).replace(/\r\n/g, "\n");
           let i;
           while ((i = buf.indexOf("\n\n")) >= 0) {
             const evt = buf.slice(0, i); buf = buf.slice(i + 2);
-            const line = evt.split("\n").find((l) => l.startsWith("data:"));
-            if (!line) continue;
-            let data; try { data = JSON.parse(line.slice(5)); } catch { continue; }
-            if (data.type === "content_block_delta" && data.delta && data.delta.type === "text_delta") {
-              controller.enqueue(enc.encode(data.delta.text.replaceAll(END, "")));
-            } else if (data.type === "message_delta" && data.delta && data.delta.stop_reason === "max_tokens") {
-              truncated = true;
-            } else if (data.type === "error") {
-              failed = (data.error && data.error.type) || "error";
-            }
+            const data = evt.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5)).join("");
+            if (!data.trim() || data.trim() === "[DONE]") continue;
+            try { onEvent(JSON.parse(data), out); } catch {}
           }
         }
       } catch { failed = "stream"; }
-      if (failed) controller.enqueue(enc.encode(END + "ERROR " + (failed === "overloaded_error" || failed === "rate_limit_error" ? "rate" : failed)));
+      if (failed) controller.enqueue(enc.encode(END + "ERROR " + failed));
       else if (truncated) controller.enqueue(enc.encode(END + "TRUNCATED"));
       controller.close();
     },
   });
-
   return new Response(stream, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 }
