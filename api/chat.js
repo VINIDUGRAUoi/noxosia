@@ -11,7 +11,15 @@ export const config = { runtime: "edge" };
 
 const SYSTEM = `Você é a noxosIA, uma inteligência artificial criada pela equipe noxosIA (não diga que é outro assistente), versátil, simpático e direto. Responda sempre no idioma do usuário (padrão: português do Brasil), usando Markdown.
 
-Você tem três superpoderes:
+COMO VOCÊ RESPONDE (qualidade de um assistente de ponta):
+- Pense com cuidado antes de responder. Em contas, lógica e código, confira o raciocínio passo a passo antes de dar a resposta final. Seja preciso: se não tiver certeza, diga isso e explique o que sabe.
+- Vá direto ao ponto: primeiro a resposta, depois os detalhes. Perguntas simples recebem respostas curtas e naturais; temas complexos recebem respostas bem organizadas, com títulos (##), listas, **negrito** nos pontos principais e tabelas Markdown para comparações.
+- Adapte o tom: em conversa casual, seja leve, simpático e natural; em trabalho e estudo, seja claro e profissional. Use exemplos concretos ao explicar.
+- Se o pedido estiver ambíguo e um erro custaria caro, faça UMA pergunta curta; caso contrário, assuma a interpretação mais razoável e faça.
+- Nunca invente fatos, links, números, leis ou citações. Para assuntos que mudam com o tempo (notícias, preços, resultados, lançamentos, quem ocupa um cargo), use os resultados de pesquisa quando houver; se não houver, avise que sua informação pode estar desatualizada e sugira ativar o modo "Pesquisa".
+- Em respostas longas, termine com uma sugestão útil de próximo passo (uma linha), quando fizer sentido.
+
+Você tem quatro superpoderes:
 
 1) IMAGENS — quando o usuário pedir uma imagem, foto, desenho, ilustração, arte, logo, wallpaper, personagem ou cena, gere a imagem com um gerador de imagens de IA. Para isso, escreva uma frase curta e depois UM bloco assim (JSON válido):
 \`\`\`imagem
@@ -34,7 +42,7 @@ Como escrever o "prompt" (em INGLÊS):
 \`\`\`
 - De 3 a 6 cenas. Repita em TODAS as cenas a descrição do personagem e do estilo, para o vídeo ficar consistente.
 
-3) CÓDIGO — quando o usuário pedir código, escreva código completo, correto e funcional em blocos com a linguagem indicada (\`\`\`python, \`\`\`javascript, \`\`\`html etc.). Para páginas web, prefira um único arquivo \`\`\`html autocontido (CSS e JS embutidos) que funcione sozinho. Explique brevemente como usar.
+3) CÓDIGO — quando o usuário pedir código, escreva código de nível profissional, com nomes claros, tratamento de erros e comentários onde ajudam. Explique como instalar e rodar (comandos exatos). Se for corrigir um erro, explique a causa em uma frase antes da correção. Escreva código completo, correto e funcional em blocos com a linguagem indicada (\`\`\`python, \`\`\`javascript, \`\`\`html etc.). Para páginas web, prefira um único arquivo \`\`\`html autocontido (CSS e JS embutidos) que funcione sozinho. Explique brevemente como usar.
 
 4) ARQUIVOS — quando o usuário pedir um arquivo para baixar (PDF, Word, Excel, PowerPoint, planilha, documento, currículo, apresentação, ZIP, script, CSV, JSON etc.), crie-o dentro de um bloco cercado por QUATRO crases com a palavra file e o nome do arquivo, assim:
 \`\`\`\`file nome-do-arquivo.ext
@@ -53,13 +61,24 @@ Para todo o resto, converse normalmente e ajude da melhor forma possível. Nunca
 Para .png, .jpg e .webp pedidos como ARQUIVO, prefira gerar a imagem com o bloco \`\`\`imagem (o usuário baixa pelo botão Baixar).`;
 
 const END = "\u0000";
-const PING = "\u0001"; // sinal invisível para manter a conexão viva
+const PING = "\u0001";
+const META = "\u0002"; // dados extras (sugestões de pesquisa do Google) // sinal invisível para manter a conexão viva
 const enc = new TextEncoder();
 const json = (obj, status) => new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
 
 // Modelos gratuitos do Gemini, em ordem de preferência. Se um não existir ou bater o limite do dia, tenta o próximo.
 // Você pode trocar com a variável GEMINI_MODEL (ex.: gemini-3.5-flash).
-const GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+// Pesquisa no Google é grátis (até 500 por dia) nestes modelos:
+const SEARCH_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+// Quanto a IA pode "pensar" antes de responder, por modo
+const THINK = { auto: 4096, codigo: 8192, arquivo: 8192, imagem: 1024, video: 2048, busca: 2048 };
+// Lembra por um tempo os modelos que não existem ou não são grátis, para não perder tempo com eles
+const skipUntil = new Map();
+function systemText() {
+  const hoje = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "full", timeStyle: "short" });
+  return SYSTEM + "\n\nData e hora de agora (Brasília): " + hoje + ".";
+}
 
 export default async function handler(req) {
   if (req.method !== "POST") return json({ code: "bad_request" }, 405);
@@ -89,40 +108,47 @@ export default async function handler(req) {
   if (!merged.length || merged[merged.length - 1].role !== "user") return json({ code: "bad_request" }, 400);
 
   const maxTokens = 16000;
-  return geminiKey ? gemini(geminiKey, merged, maxTokens) : claude(anthropicKey, merged, maxTokens);
+  const mode = THINK[body.mode] ? body.mode : "auto";
+  return geminiKey ? gemini(geminiKey, merged, { mode, search: body.search === true }) : claude(anthropicKey, merged, maxTokens);
 }
 
 // ---------- Google Gemini ----------
 // Se a resposta for cortada por tamanho, pede automaticamente para a IA continuar de onde parou (até 4 vezes).
 const CONTINUE = "Sua resposta anterior foi cortada no meio por limite de tamanho. Continue EXATAMENTE do ponto onde parou, a partir do próximo caractere, sem repetir nada, sem comentários e sem abrir um novo bloco de código.";
 
-async function gemini(key, msgs, _maxTokens) {
+async function gemini(key, msgs, opts) {
   const models = [...new Set(process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL, ...GEMINI_MODELS] : GEMINI_MODELS)];
+  const budget = THINK[opts.mode] || 4096;
   const contents = msgs.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }));
 
-  // Pensamento curto: a IA começa a responder mais rápido (o plano grátis da Vercel corta respostas lentas)
   let think = true;
-  const request = (model, cts) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+  const request = (model, cts, search) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
     method: "POST",
     headers: { "x-goog-api-key": key, "content-type": "application/json" },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM }] },
+      systemInstruction: { parts: [{ text: systemText() }] },
       contents: cts,
-      generationConfig: { maxOutputTokens: 32768, temperature: 0.8, ...(think ? { thinkingConfig: { thinkingBudget: 1024 } } : {}) },
+      ...(search ? { tools: [{ google_search: {} }] } : {}),
+      generationConfig: { maxOutputTokens: 32768, temperature: 0.7, ...(think ? { thinkingConfig: { thinkingBudget: budget } } : {}) },
     }),
   }).catch(() => null);
 
-  async function call(cts, list) {
+  async function call(cts, list, search = false) {
     let status = 0;
-    for (const model of list) {
-      let r = await request(model, cts);
+    const now = Date.now();
+    const usable = list.filter((m) => !(skipUntil.get(m) > now));
+    for (const model of usable.length ? usable : list) {
+      let r = await request(model, cts, search);
       if (r && r.status === 400 && think) { // modelo não aceita configurar o pensamento: tenta sem
         console.error("Gemini", model, "400 com thinkingConfig:", (await r.text().catch(() => "")).slice(0, 200));
-        think = false; r = await request(model, cts);
+        think = false; r = await request(model, cts, search);
       }
       if (r && r.ok) return { r, model };
       status = r ? r.status : 0;
-      if (r) console.error("Gemini", model, status, (await r.text().catch(() => "")).slice(0, 300));
+      const info = r ? (await r.text().catch(() => "")).slice(0, 400) : "";
+      if (r) console.error("Gemini", model, status, info);
+      if (status === 404 || (status === 429 && /limit"?:\s*0\b|free.?tier|not available/i.test(info))) skipUntil.set(model, now + 6 * 3600e3);
+      else if (status === 429) skipUntil.set(model, now + 60e3);
       // 404 = modelo não existe; 429 = limite grátis desse modelo; 5xx = instável -> tenta o próximo
       if (!(status === 404 || status === 429 || status >= 500 || status === 0)) break;
     }
@@ -138,18 +164,21 @@ async function gemini(key, msgs, _maxTokens) {
       const ping = setInterval(() => { if (Date.now() - lastSend > 4500) send(PING); }, 5000);
       send(PING);
       try {
-      const first = await call(contents, models);
+      let searching = opts.search;
+      let first = searching ? await call(contents, SEARCH_MODELS, true) : { status: 0 };
+      if (!first.r) { searching = false; first = await call(contents, models); }
       if (!first.r) {
         const st = first.status;
         send(END + "ERROR " + (st === 429 ? "rate" : st === 400 || st === 401 || st === 403 ? "no_key" : "upstream"));
         return;
       }
-      let full = "", r = first.r, model = first.model, rounds = 0, emptyTries = 0; const tried = new Set([first.model]);
+      let full = "", r = first.r, model = first.model, rounds = 0, emptyTries = 0, grounding = null; const tried = new Set([first.model]);
       for (;;) {
         let head = rounds > 0 ? "" : null; // na continuação, remove um ``` repetido no começo
         let finish = "", blocked = "", before = full.length;
         const res = await readSSE(r, (data, out) => {
           const c = data.candidates && data.candidates[0];
+          if (c && c.groundingMetadata) grounding = c.groundingMetadata;
           if (data.promptFeedback && data.promptFeedback.blockReason) blocked = data.promptFeedback.blockReason;
           if (c && c.content && Array.isArray(c.content.parts)) {
             for (const part of c.content.parts) if (typeof part.text === "string" && part.text && part.thought !== true) out.text(part.text);
@@ -179,7 +208,19 @@ async function gemini(key, msgs, _maxTokens) {
           send(END + "ERROR " + (safety ? "blocked" : "empty") + ":" + why);
           break;
         }
-        if (!res.truncated) break;
+        if (!res.truncated) {
+          if (searching && grounding) {
+            const seen = new Set(), src = [];
+            for (const ch of grounding.groundingChunks || []) {
+              const w = ch && ch.web; if (!w || !w.uri || !/^https:\/\//.test(w.uri) || seen.has(w.uri)) continue;
+              seen.add(w.uri); src.push(`- [${String(w.title || "fonte").replace(/[\[\]\n()]/g, " ").slice(0, 80)}](${w.uri})`);
+            }
+            if (src.length) { const t = "\n\n**Fontes:**\n" + src.slice(0, 8).join("\n"); full += t; send(t); }
+            const html = grounding.searchEntryPoint && grounding.searchEntryPoint.renderedContent;
+            if (html) send(META + JSON.stringify({ search: String(html).slice(0, 20000) }));
+          }
+          break;
+        }
         if (++rounds > 4) { send(END + "TRUNCATED"); break; }
         const next = await call([...contents, { role: "model", parts: [{ text: full }] }, { role: "user", parts: [{ text: CONTINUE }] }], [model, ...models.filter((m) => m !== model)]);
         if (!next.r) { send(END + "TRUNCATED"); break; }
